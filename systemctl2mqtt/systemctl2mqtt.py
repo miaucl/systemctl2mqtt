@@ -31,6 +31,8 @@ from .const import (
     HOMEASSISTANT_SINGLE_DEVICE_DEFAULT,
     INVALID_HA_TOPIC_CHARS,
     MAX_QUEUE_SIZE,
+    MESSAGE_ID_UNIT_FAILED,
+    MESSAGE_ID_UNIT_SUCCESS,
     MQTT_CLIENT_ID_DEFAULT,
     MQTT_PORT_DEFAULT,
     MQTT_QOS_DEFAULT,
@@ -40,6 +42,7 @@ from .const import (
     STATS_REGISTRATION_ENTRIES,
     SYSTEMCTL_CHILD_PID_POST_CMD,
     SYSTEMCTL_CHILD_PID_PRE_CMD,
+    SYSTEMCTL_DESCRIPTION_PRE_CMD,
     SYSTEMCTL_EVENTS_CMD,
     SYSTEMCTL_LIST_CMD,
     SYSTEMCTL_PID_PRE_CMD,
@@ -594,9 +597,8 @@ class Systemctl2Mqtt:
                         break
                     if line:
                         line_obj = json.loads(line)
-                        if "UNIT" in line_obj["UNIT"] and self._filter_service(
-                            line_obj["UNIT"]
-                        ):
+                        unit = line_obj.get("UNIT", "")
+                        if unit.endswith(".service") and self._filter_service(unit):
                             if thread_logger.isEnabledFor(logging.DEBUG):
                                 thread_logger.debug(
                                     "Read journalctl event line: %s", line
@@ -775,9 +777,11 @@ class Systemctl2Mqtt:
     def _update_pid_index(self, service: str) -> None:
         """Update the pid to service index."""
         entry = self.known_event_services[service]
-        self.pid_to_service[entry["pid"]] = service
-        for cpid in entry["cpids"]:
-            self.pid_to_service[cpid] = service
+        self._remove_pid_index(service)
+        for pid in [entry["pid"], *entry["cpids"]]:
+            # A service without processes has the pid 0
+            if pid > 0:
+                self.pid_to_service[pid] = service
 
     def _remove_pid_index(self, service: str) -> None:
         for pid, s in list(self.pid_to_service.items()):
@@ -799,6 +803,8 @@ class Systemctl2Mqtt:
 
         """
         pid = self._pid_for_service(service)
+        if pid == 0:
+            return []
 
         service_pid = subprocess.run(
             SYSTEMCTL_CHILD_PID_PRE_CMD + [str(pid)] + SYSTEMCTL_CHILD_PID_POST_CMD,
@@ -1087,61 +1093,7 @@ class Systemctl2Mqtt:
                     if event["MESSAGE"] == "Reloading.":
                         self._reload_services()
 
-                    if "JOB_TYPE" in event:
-                        if "JOB_RESULT" not in event:
-                            if events_logger.isEnabledFor(logging.DEBUG):
-                                events_logger.debug(
-                                    "Skip pending event for service %s",
-                                    service,
-                                )
-
-                        if event["JOB_TYPE"] == "start" and "JOB_RESULT" in event:
-                            events_logger.info("Service %s has been started.", service)
-                            self.known_event_services[service]["status"] = (
-                                "running" if event["JOB_RESULT"] == "done" else "failed"
-                            )
-                            self.known_event_services[service]["state"] = "on"
-                            self.known_event_services[service]["pid"] = (
-                                self._pid_for_service(service)
-                            )
-                            self.known_event_services[service]["cpids"] = (
-                                self._child_pids_for_service(service)
-                            )
-                            self._update_pid_index(service)
-
-                        elif event["JOB_TYPE"] == "stop" and "JOB_RESULT" in event:
-                            # Add this service to pending_destroy_operations.
-                            events_logger.info("Service %s has been stopped.", service)
-                            self.known_event_services[service]["status"] = (
-                                "exited" if event["JOB_RESULT"] == "done" else "failed"
-                            )
-                            self.known_event_services[service]["state"] = "off"
-                            self._remove_pid_index(service)
-
-                        elif event["JOB_TYPE"] == "restart" and "JOB_RESULT" in event:
-                            events_logger.info("Service %s has restarted.", service)
-                            self.known_event_services[service]["status"] = (
-                                "exited" if event["JOB_RESULT"] == "done" else "failed"
-                            )
-                            self.known_event_services[service]["state"] = "off"
-                            self.known_event_services[service]["pid"] = (
-                                self._pid_for_service(service)
-                            )
-                            self.known_event_services[service]["cpids"] = (
-                                self._child_pids_for_service(service)
-                            )
-                            self._update_pid_index(service)
-
-                        elif events_logger.isEnabledFor(logging.DEBUG):
-                            events_logger.debug(
-                                "Unknown event: %s",
-                                event.get("JOB_TYPE", "--event not found--"),
-                            )
-
-                    elif events_logger.isEnabledFor(logging.DEBUG):
-                        events_logger.debug(
-                            "Skip line: %s", event.get("MESSAGE", str(event))
-                        )
+                    self._process_event(service, event)
 
                 except Exception as ex:
                     events_logger.exception("Error parsing line: %s", event)
@@ -1153,11 +1105,126 @@ class Systemctl2Mqtt:
 
                 if events_logger.isEnabledFor(logging.DEBUG):
                     events_logger.debug("Sending mqtt payload")
-                self._mqtt_send(
-                    self.events_topic.format(service),
-                    json.dumps(self.known_event_services[service]),
-                    retain=True,
+                if service in self.known_event_services:
+                    self._mqtt_send(
+                        self.events_topic.format(service),
+                        json.dumps(self.known_event_services[service]),
+                        retain=True,
+                    )
+
+    def _process_event(self, service: str, event: dict[str, str]) -> None:
+        """Apply a journal event to the state of a service.
+
+        Parameters
+        ----------
+        service
+            The service of the event
+        event
+            The journal entry written by systemd
+
+        """
+        job_type = event.get("JOB_TYPE")
+        job_result = event.get("JOB_RESULT")
+        message_id = event.get("MESSAGE_ID")
+
+        if job_type == "start" and job_result is not None:
+            events_logger.info("Service %s has been started.", service)
+            if service not in self.known_event_services:
+                if job_result != "done":
+                    return
+                self._register_service(
+                    {
+                        "name": service,
+                        "description": self._description_for_service(service),
+                        "pid": 0,
+                        "cpids": [],
+                        "status": "running",
+                        "state": "on",
+                    }
                 )
+            if job_result == "done":
+                self._set_service_state(service, "running", "on")
+            else:
+                self._set_service_state(service, "failed", "off")
+
+        elif service not in self.known_event_services:
+            return
+
+        # The service crashed or could not be started
+        elif message_id == MESSAGE_ID_UNIT_FAILED:
+            events_logger.info("Service %s has failed.", service)
+            self._set_service_state(service, "failed", "off")
+
+        # The service ended, with or without being asked to
+        elif message_id == MESSAGE_ID_UNIT_SUCCESS or (
+            job_type in ("stop", "restart") and job_result is not None
+        ):
+            events_logger.info("Service %s has been stopped.", service)
+            if self.known_event_services[service]["status"] != "failed":
+                self._set_service_state(
+                    service,
+                    "exited" if job_result in (None, "done") else "failed",
+                    "off",
+                )
+
+        elif events_logger.isEnabledFor(logging.DEBUG):
+            events_logger.debug("Skip line: %s", event.get("MESSAGE", str(event)))
+
+    def _set_service_state(
+        self,
+        service: str,
+        status: ServiceEventStatusType,
+        state: ServiceEventStateType,
+    ) -> None:
+        """Set the state of a service and follow its processes.
+
+        Parameters
+        ----------
+        service
+            The service
+        status
+            The new status
+        state
+            The new state
+
+        """
+        entry = self.known_event_services[service]
+        entry["status"] = status
+        entry["state"] = state
+        entry["pid"] = self._pid_for_service(service)
+        entry["cpids"] = self._child_pids_for_service(service)
+        self._update_pid_index(service)
+
+        if state == "off":
+            # Clear the values of the ended processes
+            self.known_stat_services.pop(service, None)
+            self.last_stat_services.pop(service, None)
+            if self.b_stats:
+                self._mqtt_send(
+                    self.stats_topic.format(service), json.dumps({}), retain=False
+                )
+
+    def _description_for_service(self, service: str) -> str:
+        """Get the description of a service.
+
+        Parameters
+        ----------
+        service
+            The service
+
+        Returns
+        -------
+        str
+            The description
+
+        """
+        description = subprocess.run(
+            SYSTEMCTL_DESCRIPTION_PRE_CMD + [service],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return description.stdout.strip()
 
     def _handle_stats_queue(self) -> None:
         """Check if any stat is present in the queue and process it.
@@ -1282,6 +1349,7 @@ class Systemctl2Mqtt:
 
                     child_pids = self._child_pids_for_service(service)
                     self.known_event_services[service]["cpids"] = child_pids
+                    self._update_pid_index(service)
                     # Need to iterate keys beforehand to avoid "RuntimeError: dictionary changed size during iteration"
                     pids = list(self.last_stat_services[service]["pid_stats"].keys())
                     if len(pids) > 0:
@@ -1336,6 +1404,10 @@ def configure_logger(
 
     # Configure logger
     logger.propagate = False
+
+    # Threads are configured again when restarted
+    if logger.handlers:
+        return
 
     log_format = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
     formatter = logging.Formatter(log_format)
