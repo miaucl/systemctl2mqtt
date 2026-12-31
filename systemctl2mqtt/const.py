@@ -50,9 +50,9 @@ INVALID_HA_TOPIC_CHARS = re.compile(r"[^a-zA-Z0-9_-]")
 ANSI_ESCAPE = re.compile(r"\x1B\[[0-?]*[ -/]*[@-~]")
 # fmt: off
 STATS_REGISTRATION_ENTRIES = [
-    # label,field,device_class,unit,icon
-    ('CPU',                     'cpu',              None,           '%',    'mdi:chip'),
-    ('Memory',                  'memory',           'data_size',    'MB',   'mdi:memory'),
+    # label,field,device_class,unit,icon,state_class
+    ('CPU',                     'cpu',              None,           '%',    'mdi:chip',     'measurement'),
+    ('Memory',                  'memory',           'data_size',    'MB',   'mdi:memory',     'measurement'),
 ]
 # fmt: on
 
