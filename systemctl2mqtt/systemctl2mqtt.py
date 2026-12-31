@@ -914,7 +914,7 @@ class Systemctl2Mqtt:
                     "icon": icon,
                     "payload_on": None,
                     "payload_off": None,
-                    "json_attributes_topic": stats_topic,
+                    "json_attributes_topic": None,
                     "device_class": device_class,
                     "state_class": state_class,
                     "device": self._device_definition(service_entry),
