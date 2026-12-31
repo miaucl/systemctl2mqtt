@@ -889,7 +889,14 @@ class Systemctl2Mqtt:
         )
 
         # Stats
-        for label, field, device_class, unit, icon in STATS_REGISTRATION_ENTRIES:
+        for (
+            label,
+            field,
+            device_class,
+            unit,
+            icon,
+            state_class,
+        ) in STATS_REGISTRATION_ENTRIES:
             registration_topic = self.homeassistant_discovery_sensor_topic.format(
                 INVALID_HA_TOPIC_CHARS.sub("_", f"{service}_{field}_stats")
             )
@@ -909,6 +916,7 @@ class Systemctl2Mqtt:
                     "payload_off": None,
                     "json_attributes_topic": stats_topic,
                     "device_class": device_class,
+                    "state_class": state_class,
                     "device": self._device_definition(service_entry),
                     "qos": self.cfg["mqtt_qos"],
                 }
@@ -971,7 +979,7 @@ class Systemctl2Mqtt:
         )
 
         # Stats
-        for _, field, _, _, _ in STATS_REGISTRATION_ENTRIES:
+        for _, field, *_ in STATS_REGISTRATION_ENTRIES:
             self._mqtt_send(
                 self.homeassistant_discovery_sensor_topic.format(
                     INVALID_HA_TOPIC_CHARS.sub("_", f"{service}_{field}_stats")
@@ -1307,7 +1315,9 @@ class Systemctl2Mqtt:
                         {
                             "pid": pid,
                             "cpu": float(stat[8]),
-                            "memory": parse_top_size(stat[5]) / 1024,  # KB --> MB
+                            "memory": parse_top_size(stat[5])
+                            * 1024
+                            / 1_000_000,  # KiB --> MB
                         }
                     )
                     if stats_logger.isEnabledFor(logging.DEBUG):
