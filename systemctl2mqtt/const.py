@@ -33,9 +33,18 @@ MAX_QUEUE_SIZE = 100
 SYSTEMCTL_EVENTS_CMD = ["journalctl", "_COMM=systemd", "--output=json", "-f", "-n", "0"]
 SYSTEMCTL_LIST_CMD = ["systemctl", "--type=service", "--output=json", "--no-pager"]
 SYSTEMCTL_PID_PRE_CMD = ["systemctl", "show", "--property=MainPID", "--value"]
+SYSTEMCTL_DESCRIPTION_PRE_CMD = [
+    "systemctl",
+    "show",
+    "--property=Description",
+    "--value",
+]
 SYSTEMCTL_CHILD_PID_PRE_CMD = ["ps", "--ppid"]
 SYSTEMCTL_CHILD_PID_POST_CMD = ["-o", "pid="]
 SYSTEMCTL_STATS_CMD = ["top", "-b", "-d", "1"]
+# Journal message ids of systemd, see `journalctl --list-catalog`
+MESSAGE_ID_UNIT_SUCCESS = "7ad2d189f7e94e70a38c781354912448"
+MESSAGE_ID_UNIT_FAILED = "d9b373ed55a64feb8242e02dbe79a49c"
 SYSTEMCTL_VERSION_CMD = ["systemctl", "--version", "|", "grep", "systemd"]
 INVALID_HA_TOPIC_CHARS = re.compile(r"[^a-zA-Z0-9_-]")
 ANSI_ESCAPE = re.compile(r"\x1B\[[0-?]*[ -/]*[@-~]")
